@@ -6,7 +6,6 @@ import type {
   SimpleRouteJson,
   SimplifiedPcbTrace,
 } from "@tscircuit/core";
-import type { AutorouterConfig } from "@tscircuit/props";
 import { BiscuitBoardRoutingPipelineSolver } from "./biscuit-board-routing-pipeline-solver";
 import type { BiscuitBoardAutorouterOptions } from "./types";
 
@@ -20,6 +19,7 @@ export class BiscuitBoardAutorouter implements GenericLocalAutorouter {
   isRouting = false;
   readonly solver: BiscuitBoardRoutingPipelineSolver;
   private traces?: SimplifiedPcbTrace[];
+  private activeRunId = 0;
   private readonly handlers: EventHandlers = {
     complete: [],
     error: [],
@@ -53,26 +53,32 @@ export class BiscuitBoardAutorouter implements GenericLocalAutorouter {
   start(): void {
     if (this.isRouting) return;
     this.isRouting = true;
-    queueMicrotask(() => {
-      if (!this.isRouting) return;
-      try {
-        const traces = this.solveSync();
-        for (const handler of this.handlers.complete) {
-          handler({ type: "complete", traces });
-        }
-      } catch (cause) {
-        const error = cause instanceof Error ? cause : new Error(String(cause));
-        for (const handler of this.handlers.error) {
-          handler({ type: "error", error });
-        }
-      } finally {
-        this.isRouting = false;
-      }
-    });
+    const runId = ++this.activeRunId;
+    queueMicrotask(this.executeQueuedRun.bind(this, runId));
   }
 
   stop(): void {
     this.isRouting = false;
+    this.activeRunId++;
+  }
+
+  private executeQueuedRun(runId: number): void {
+    if (!this.isRouting || runId !== this.activeRunId) return;
+    try {
+      const traces = this.solveSync();
+      if (!this.isRouting || runId !== this.activeRunId) return;
+      this.isRouting = false;
+      for (const handler of this.handlers.complete) {
+        handler({ type: "complete", traces });
+      }
+    } catch (cause) {
+      if (!this.isRouting || runId !== this.activeRunId) return;
+      this.isRouting = false;
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      for (const handler of this.handlers.error) {
+        handler({ type: "error", error });
+      }
+    }
   }
 
   on(
@@ -107,12 +113,4 @@ export class BiscuitBoardAutorouter implements GenericLocalAutorouter {
   }
 }
 
-export const createBiscuitBoardAutorouter = (
-  options: BiscuitBoardAutorouterOptions = {},
-): AutorouterConfig => ({
-  local: true,
-  groupMode: "subcircuit",
-  preset: "laser_prefab",
-  algorithmFn: async (input: SimpleRouteJson) =>
-    new BiscuitBoardAutorouter(input, options),
-});
+export { createBiscuitBoardAutorouter } from "./create-biscuit-board-autorouter";
