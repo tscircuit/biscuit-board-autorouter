@@ -634,6 +634,7 @@ const repairRotatedObstacleClearance = (
       0,
     ),
   );
+  if (maximumRepairs === 0) return traces;
 
   for (let repairCount = 0; repairCount < maximumRepairs; repairCount++) {
     let repaired = false;
@@ -873,6 +874,7 @@ const repairTraceClearance = (
     (count, trace) => count + getSegments(trace).length,
     0,
   );
+  if (maximumRepairs === 0) return traces;
 
   for (let repairCount = 0; repairCount < maximumRepairs; repairCount++) {
     const workingSolution = { ...solution, traces };
