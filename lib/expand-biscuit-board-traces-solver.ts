@@ -7,7 +7,10 @@ import {
 import { BaseSolver } from "@tscircuit/solver-utils";
 import type { GraphicsObject } from "graphics-debug";
 import { assertOnlyPrefabricatedVias } from "./build-biscuit-board-traces-solver";
-import { EXPANSION_CLEARANCE_GUARD } from "./geometry";
+import {
+  EXPANSION_CLEARANCE_GUARD,
+  segmentToObstacleDistance,
+} from "./geometry";
 import { getEffectiveTraceClearance } from "./post-process-biscuit-board-traces-solver";
 import type {
   BiscuitBoardRoutingSolution,
@@ -32,47 +35,6 @@ const getExpansionClearance = (
     getEffectiveTraceClearance(prepared),
   ) + guard;
 
-const pointIsOnSegment = (
-  point: { x: number; y: number },
-  start: { x: number; y: number },
-  end: { x: number; y: number },
-) => {
-  const cross =
-    (point.x - start.x) * (end.y - start.y) -
-    (point.y - start.y) * (end.x - start.x);
-  const dot =
-    (point.x - start.x) * (point.x - end.x) +
-    (point.y - start.y) * (point.y - end.y);
-  return Math.abs(cross) <= WIDTH_EPSILON && dot <= WIDTH_EPSILON;
-};
-
-const orientation = (
-  start: { x: number; y: number },
-  end: { x: number; y: number },
-  point: { x: number; y: number },
-) =>
-  (end.x - start.x) * (point.y - start.y) -
-  (end.y - start.y) * (point.x - start.x);
-
-const segmentsIntersect = (
-  aStart: { x: number; y: number },
-  aEnd: { x: number; y: number },
-  bStart: { x: number; y: number },
-  bEnd: { x: number; y: number },
-) => {
-  const a = orientation(aStart, aEnd, bStart);
-  const b = orientation(aStart, aEnd, bEnd);
-  const c = orientation(bStart, bEnd, aStart);
-  const d = orientation(bStart, bEnd, aEnd);
-  if (a * b < 0 && c * d < 0) return true;
-  return (
-    (Math.abs(a) <= WIDTH_EPSILON && pointIsOnSegment(bStart, aStart, aEnd)) ||
-    (Math.abs(b) <= WIDTH_EPSILON && pointIsOnSegment(bEnd, aStart, aEnd)) ||
-    (Math.abs(c) <= WIDTH_EPSILON && pointIsOnSegment(aStart, bStart, bEnd)) ||
-    (Math.abs(d) <= WIDTH_EPSILON && pointIsOnSegment(aEnd, bStart, bEnd))
-  );
-};
-
 const distancePointToSegment = (
   point: { x: number; y: number },
   start: { x: number; y: number },
@@ -94,39 +56,11 @@ const distancePointToSegment = (
   return Math.hypot(point.x - (start.x + t * dx), point.y - (start.y + t * dy));
 };
 
-const distanceSegmentToSegment = (
-  aStart: { x: number; y: number },
-  aEnd: { x: number; y: number },
-  bStart: { x: number; y: number },
-  bEnd: { x: number; y: number },
-) => {
-  if (segmentsIntersect(aStart, aEnd, bStart, bEnd)) return 0;
-  return Math.min(
-    distancePointToSegment(aStart, bStart, bEnd),
-    distancePointToSegment(aEnd, bStart, bEnd),
-    distancePointToSegment(bStart, aStart, aEnd),
-    distancePointToSegment(bEnd, aStart, aEnd),
-  );
-};
-
-const getObstacleCorners = (
-  obstacle: PreparedBiscuitRoutingProblem["input"]["obstacles"][number],
-) => {
-  const radians = ((obstacle.ccwRotationDegrees ?? 0) * Math.PI) / 180;
-  const cos = Math.cos(radians);
-  const sin = Math.sin(radians);
-  const halfWidth = obstacle.width / 2;
-  const halfHeight = obstacle.height / 2;
-  return [
-    { x: -halfWidth, y: -halfHeight },
-    { x: halfWidth, y: -halfHeight },
-    { x: halfWidth, y: halfHeight },
-    { x: -halfWidth, y: halfHeight },
-  ].map((point) => ({
-    x: obstacle.center.x + point.x * cos - point.y * sin,
-    y: obstacle.center.y + point.x * sin + point.y * cos,
-  }));
-};
+const pointIsOnSegment = (
+  point: { x: number; y: number },
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+) => distancePointToSegment(point, start, end) <= WIDTH_EPSILON;
 
 const getStaticObstacleWidthLimit = (
   prepared: PreparedBiscuitRoutingProblem,
@@ -150,17 +84,7 @@ const getStaticObstacleWidthLimit = (
     if (obstacle.connectedTo.some((name) => directNames.has(name))) {
       continue;
     }
-    const corners = getObstacleCorners(obstacle);
-    const centerlineDistance = Math.min(
-      ...corners.map((corner, index) =>
-        distanceSegmentToSegment(
-          start,
-          end,
-          corner,
-          corners[(index + 1) % corners.length]!,
-        ),
-      ),
-    );
+    const centerlineDistance = segmentToObstacleDistance(start, end, obstacle);
     widthLimit = Math.min(widthLimit, 2 * (centerlineDistance - clearance));
   }
   return widthLimit;
@@ -197,9 +121,17 @@ const wirePointsAreCollinear = (
     y: current.y - previous.y,
   };
   const outgoing = { x: next.x - current.x, y: next.y - current.y };
+  const incomingLength = Math.hypot(incoming.x, incoming.y);
+  const outgoingLength = Math.hypot(outgoing.x, outgoing.y);
+  if (incomingLength <= WIDTH_EPSILON || outgoingLength <= WIDTH_EPSILON) {
+    return true;
+  }
   const cross = incoming.x * outgoing.y - incoming.y * outgoing.x;
   const dot = incoming.x * outgoing.x + incoming.y * outgoing.y;
-  return Math.abs(cross) <= WIDTH_EPSILON && dot >= 0;
+  return (
+    Math.abs(cross) <= WIDTH_EPSILON * incomingLength * outgoingLength &&
+    dot >= 0
+  );
 };
 
 const canRemoveCollinearPoint = (
